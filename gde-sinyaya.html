@@ -162,12 +162,16 @@ const DRAW = {
       <rect x="-28" y="44" width="56" height="16" rx="6" fill="${l}"/>`;
   },
 
-  leg: (m, d, l) => `
-    <path d="M-20,-60 L14,-60 L14,8 C14,16 20,20 30,22 L50,28 C66,32 66,56 50,58 L-16,58 C-30,58 -34,48 -30,36 L-20,8 Z" fill="${m}"/>
-    <path d="M-30,36 C-34,48 -30,58 -16,58 L-8,58 C-18,50 -20,40 -18,28 Z" fill="${d}"/>
-    <path d="M44,27 L50,28 C66,32 66,56 50,58 L42,58 C52,50 52,36 44,27 Z" fill="${d}"/>
-    <rect x="-23" y="-62" width="40" height="16" rx="4" fill="${l}"/>
-    <path d="M-20,-38 L14,-38 M-20,-26 L14,-26" stroke="${l}" stroke-width="4"/>`,
+  leg: (m, d, l) => {
+    // просто нога — икра, лодыжка, пятка и пальчики, без носка
+    const shape = `<path d="M-14,-62 C-30,-44 -30,-20 -20,0 C-14,12 -12,18 -16,28 C-26,36 -26,56 -10,58 L50,58 C62,58 68,52 66,44 C64,38 56,36 46,34 C30,30 18,24 12,14 C8,6 8,-20 8,-62 Q-3,-66 -14,-62 Z"/>
+      <circle cx="61" cy="48" r="9.5"/><circle cx="50" cy="40" r="6.5"/><circle cx="42" cy="36" r="5.5"/><circle cx="35" cy="33" r="4.8"/><circle cx="29" cy="31" r="4.2"/>`;
+    return `<g fill="${d}" transform="translate(3 3)">${shape}</g><g fill="${m}">${shape}</g>
+      <ellipse cx="-16" cy="-30" rx="4.5" ry="15" fill="#fff" opacity=".3"/>
+      <circle cx="-2" cy="20" r="4" fill="${l}" opacity=".7"/>
+      <ellipse cx="64" cy="44" rx="4" ry="3" fill="#fff" opacity=".55"/>
+      <path d="M55,45 q1,6 -1,10 M46,40 q1,6 -1,10 M38,36 q1,5 -1,9 M32,33 q1,5 -1,8" stroke="${d}" stroke-width="2" fill="none" stroke-linecap="round" opacity=".7"/>`;
+  },
 
   duck: (m, d, l) => `
     <path d="M-48,8 C-48,-10 -20,-14 0,-6 C20,-28 56,-22 58,2 C58,38 22,50 -8,48 C-38,46 -52,28 -48,8 Z" fill="${m}"/>
