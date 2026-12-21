@@ -1,0 +1,849 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Глаголы ▶">
+<meta name="theme-color" content="#fff3e0">
+<title>Глаголы — с кнопкой</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #fff3e0; }
+  body {
+    position: fixed; inset: 0; cursor: pointer;
+    touch-action: none; overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    font-family: ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif;
+    background: linear-gradient(160deg, #fff3e0, #e1f5fe);
+  }
+  #scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .hidden { display: none !important; }
+
+  /* сколько картинок пройдено */
+  #dots {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    top: calc(env(safe-area-inset-top, 0px) + 10px);
+    display: flex; gap: 6px; pointer-events: none;
+  }
+  #dots i { width: 11px; height: 11px; border-radius: 50%; background: #ffcc80; }
+  #dots i.done { background: #43a047; }
+  #dots i.now { background: #fb8c00; transform: scale(1.3); }
+
+  /* подпись после правильного ответа */
+  #caption {
+    position: absolute; text-align: center; pointer-events: none; white-space: nowrap;
+    font-size: clamp(22px, 7vh, 38px); font-weight: 900; color: #37474f;
+    animation: pop .35s cubic-bezier(.2,1.6,.4,1) both;
+  }
+  #caption b { color: #e65100; }
+  @keyframes pop { from { transform: scale(.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+  /* кнопка «Дальше» — её нажимает взрослый, когда ребёнок ответил */
+  #controls {
+    position: absolute; left: 0; right: 0; display: flex; justify-content: center;
+    bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  }
+  #next {
+    -webkit-appearance: none; appearance: none; font-family: inherit;
+    background: #43a047; color: #fff; border: 5px solid #fff; border-radius: 999px;
+    font-size: clamp(22px, 7vh, 34px); font-weight: 900; padding: .25em 1.1em; white-space: nowrap;
+    box-shadow: 0 6px 0 #2e7d32, 0 10px 18px rgba(0,0,0,.15);
+  }
+  #next:active { transform: translateY(3px); box-shadow: 0 3px 0 #2e7d32; }
+  #controls.off #next { filter: saturate(.5) brightness(1.15); }
+  @media (orientation: landscape) {
+    #controls { top: 50%; bottom: auto; left: auto; transform: translateY(-50%);
+      right: calc(env(safe-area-inset-right, 0px) + 12px); }
+    #next { padding: .5em .6em; }
+  }
+
+  /* стартовый экран */
+  #start {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 3vh; text-align: center; padding: 16px;
+  }
+  #start h1 { margin: 0; font-size: clamp(40px, min(17vh, 13vw), 92px); font-weight: 900; color: #e65100;
+    text-shadow: 0 4px 0 #fff, 0 10px 24px rgba(0,0,0,.12); }
+  #start .note { margin: 0; color: #6d4c41; font-size: clamp(16px, 5vh, 24px); font-weight: 800; }
+  #startBtn {
+    background: #ffb300; color: #fff; border: 5px solid #fff; border-radius: 999px;
+    font-size: clamp(26px, 9vh, 42px); font-weight: 900; padding: .3em 1.7em;
+    box-shadow: 0 7px 0 #e08e00, 0 14px 26px rgba(0,0,0,.2);
+    text-shadow: 0 2px 0 rgba(0,0,0,.2);
+    animation: breathe 1.6s ease-in-out infinite;
+  }
+  @keyframes breathe { 50% { transform: scale(1.06); } }
+</style>
+</head>
+<body>
+
+<svg id="scene" xmlns="http://www.w3.org/2000/svg">
+  <defs><clipPath id="cardClip"><rect width="400" height="260" rx="22"/></clipPath></defs>
+  <g id="card"></g>
+</svg>
+
+<div id="dots" class="hidden"></div>
+<div id="caption" class="hidden"></div>
+<div id="controls" class="hidden off">
+  <button id="next">Дальше ▶</button>
+</div>
+
+<div id="start">
+  <h1>Глаголы</h1>
+  <p class="note">Скажи, что делает</p>
+  <div id="startBtn">Старт</div>
+</div>
+
+<script id="voiceData" type="application/json">{}</script>
+
+<script>
+(() => {
+'use strict';
+
+const $ = s => document.querySelector(s);
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const lerp = (a, b, p) => a + (b - a) * p;
+const clamp01 = v => Math.max(0, Math.min(1, v));
+const ease = p => p * p * (3 - 2 * p);
+
+// фразы озвучки; tools/embed-voice.py берёт их отсюда
+const SAY = {
+  retry: 'Попробуй ещё раз.',
+  qMama: 'Что делает мама?',
+  qDyadya: 'Что делает дядя?',
+  qPes: 'Что делает пёс?',
+  qBoy: 'Что делает мальчик?',
+  qBaba: 'Что делает баба?',
+  qPapa: 'Что делает папа?',
+  wash: 'Правильно! Мама моет посуду.',
+  walk: 'Правильно! Дядя идёт.',
+  run: 'Правильно! Пёс бежит.',
+  eat: 'Правильно! Мальчик ест.',
+  sleep: 'Правильно! Мальчик спит.',
+  play: 'Правильно! Мальчик играет.',
+  read: 'Правильно! Баба читает.',
+  ride: 'Правильно! Папа едет на велосипеде.',
+  cook: 'Правильно! Мама готовит.',
+  sing: 'Правильно! Мальчик поёт.',
+  cry: 'Правильно! Мальчик плачет.',
+  tidy: 'Правильно! Мальчик убирает игрушки в ящик.',
+};
+
+/* ---------- человечек в профиль (смотрит вправо): локти и колени сгибаются сами ---------- */
+const SKIN = '#ffd3b0', SKIN_D = '#efbd98';
+
+function headSide(id, L) {
+  return `<g data-p="${id}-head">
+    ${L.hairB || ''}
+    <circle r="30" fill="${SKIN}"/>
+    ${L.noEar ? '' : `<circle cx="-15" cy="4" r="6" fill="${SKIN}" stroke="#d9a07e" stroke-width="1.5"/>`}
+    <ellipse cx="-3" cy="9" rx="5" ry="3.2" fill="#ff8a80" opacity=".5"/><ellipse cx="24" cy="9" rx="4" ry="3.2" fill="#ff8a80" opacity=".5"/>
+    <g data-p="${id}-eyes"><circle cx="5" cy="-4" r="3.6" fill="#2b2b2b"/><circle cx="6.2" cy="-5.2" r="1.1" fill="#fff"/>
+      <circle cx="19" cy="-4" r="3.6" fill="#2b2b2b"/><circle cx="20.2" cy="-5.2" r="1.1" fill="#fff"/></g>
+    <g data-p="${id}-eyesC" display="none"><path d="M1,-4 Q5,0 9,-4 M15,-4 Q19,0 23,-4" stroke="#2b2b2b" stroke-width="2.4" fill="none" stroke-linecap="round"/></g>
+    <path d="M12,1 q3,4 -1,5" stroke="#c98a68" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+    <path data-p="${id}-smile" d="M6,13 Q12,20 19,13" stroke="${L.lip || '#b5533c'}" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+    <ellipse data-p="${id}-mouthO" cx="14" cy="15" rx="4" ry="5" fill="#8d3b2b" display="none"/>
+    ${L.hairF || ''}
+  </g>`;
+}
+
+function human(id, L) {
+  const stroke = (p, c, w) => `<path data-p="${id}-${p}" stroke="${c}" stroke-width="${w}" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
+  return stroke('armB', L.sleeveB, L.limbW * .85) + `<circle data-p="${id}-handB" r="${L.limbW * .55}" fill="${SKIN}"/>` +
+    stroke('legB', L.pantsB, L.limbW) + `<ellipse data-p="${id}-shoeB" rx="${L.limbW * .95}" ry="${L.limbW * .55}" fill="${L.shoe}"/>` +
+    stroke('legF', L.pants, L.limbW) + `<ellipse data-p="${id}-shoeF" rx="${L.limbW * .95}" ry="${L.limbW * .55}" fill="${L.shoe}"/>` +
+    stroke('body', L.shirt, L.torsoW) +
+    (L.skirt ? `<path data-p="${id}-skirt" fill="${L.skirt.color}"/>` : '') +
+    (L.over ? `<g data-p="${id}-over">${L.over}</g>` : '') +
+    headSide(id, L) +
+    stroke('armF', L.shirt, L.limbW * .9) + `<circle data-p="${id}-handF" r="${L.limbW * .58}" fill="${SKIN}"/>`;
+}
+
+// сустав для двух костей от (sx,sy) к цели; side +1 — сустав правее линии, -1 — левее
+function ik(sx, sy, tx, ty, l1, l2, side) {
+  const dx = tx - sx, dy = ty - sy, dist = Math.hypot(dx, dy) || 1e-6;
+  const ux = dx / dist, uy = dy / dist;
+  const d = Math.min(Math.max(dist, Math.abs(l1 - l2) + .01), l1 + l2 - .01);
+  const a = (l1 * l1 - l2 * l2 + d * d) / (2 * d), h = Math.sqrt(Math.max(0, l1 * l1 - a * a));
+  const px = sx + ux * a, py = sy + uy * a;
+  const e1 = [px - uy * h, py + ux * h], e2 = [px + uy * h, py - ux * h];
+  return [(e1[0] - e2[0]) * side > 0 ? e1 : e2, [sx + ux * d, sy + uy * d]];
+}
+const pts = ps => 'M' + ps.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L');
+const setT = (el, tr) => el && el.setAttribute('transform', tr);
+const show = (el, on) => el && el.setAttribute('display', on ? 'inline' : 'none');
+
+// поза: hip — таз, lean — наклон туловища, foot/hand — куда ставить ступни и кисти
+function pose(P, id, L, o) {
+  const [hx, hy] = o.hip, lean = (o.lean || 0) * Math.PI / 180;
+  const sx = hx + L.torso * Math.sin(lean), sy = hy - L.torso * Math.cos(lean);
+  for (const s of ['B', 'F']) {
+    const [knee, f] = ik(hx, hy, o['foot' + s][0], o['foot' + s][1], L.thigh, L.shin, 1);
+    P[`${id}-leg${s}`].setAttribute('d', pts([[hx, hy], knee, f]));
+    setT(P[`${id}-shoe${s}`], `translate(${(f[0] + L.limbW * .45).toFixed(1)} ${(f[1] + 1).toFixed(1)})`);
+  }
+  const hands = {};
+  for (const s of ['B', 'F']) {
+    const shx = sx + (s === 'B' ? -2 : 2), shy = sy + 6;
+    const [el, h] = ik(shx, shy, o['hand' + s][0], o['hand' + s][1], L.upper, L.fore, -1);
+    P[`${id}-arm${s}`].setAttribute('d', pts([[shx, shy], el, h]));
+    P[`${id}-hand${s}`].setAttribute('cx', h[0].toFixed(1));
+    P[`${id}-hand${s}`].setAttribute('cy', h[1].toFixed(1));
+    hands[s] = h;
+  }
+  P[`${id}-body`].setAttribute('d', pts([[hx, hy], [sx, sy]]));
+  if (L.skirt) {
+    const k = L.skirt, top = hy - 14, bot = hy + k.len;
+    P[`${id}-skirt`].setAttribute('d', `M${hx - k.w / 2},${top} L${hx + k.w / 2},${top} L${hx + k.w / 2 + k.flare},${bot} Q${hx},${bot + 5} ${hx - k.w / 2 - k.flare},${bot} Z`);
+  }
+  if (P[`${id}-over`]) setT(P[`${id}-over`], `translate(${hx} ${hy}) rotate(${(o.lean || 0) * .6})`);
+  const hr = L.headR, up = hr * .86;
+  const hcx = sx + up * Math.sin(lean) + 3, hcy = sy - up * Math.cos(lean);
+  setT(P[`${id}-head`], `translate(${hcx.toFixed(1)} ${hcy.toFixed(1)}) rotate(${((o.headRot || 0) + (o.lean || 0) * .5).toFixed(1)}) scale(${(hr / 30).toFixed(3)})`);
+  return { hands, head: [hcx, hcy], shoulder: [sx, sy] };
+}
+
+/* ---------- внешность ---------- */
+const CAP_HAIR = 'M-31,2 C-36,-40 34,-42 31,-6 C22,-18 8,-22 -6,-20 C-14,-18 -20,-8 -22,6 Z';
+const MOM_HAIR = {
+  hairB: '<path d="M-33,-6 C-38,-42 36,-44 33,-6 C36,10 38,30 30,42 L-34,44 C-42,26 -36,8 -33,-6 Z" fill="#8d4a24"/>',
+  hairF: '<path d="M-30,-4 C-34,-38 32,-40 30,-8 C16,-20 2,-22 -10,-20 C-18,-16 -24,-8 -30,-4 Z" fill="#8d4a24"/><circle cx="-12" cy="18" r="3" fill="#ffc107"/>',
+};
+const MOM = {
+  torso: 46, torsoW: 26, thigh: 30, shin: 30, upper: 35, fore: 35, limbW: 9, headR: 21,
+  shirt: '#e53935', sleeveB: '#c62828', pants: SKIN, pantsB: SKIN_D, shoe: '#b71c1c', lip: '#d81b60', noEar: true,
+  skirt: { color: '#e53935', len: 30, w: 26, flare: 11 }, ...MOM_HAIR,
+};
+const BOY = {
+  torso: 34, torsoW: 24, thigh: 24, shin: 24, upper: 25, fore: 25, limbW: 9, headR: 22,
+  shirt: '#1e88e5', sleeveB: '#1565c0', pants: '#3f51b5', pantsB: '#303f9f', shoe: '#e53935',
+  hairF: `<path d="${CAP_HAIR}" fill="#6d4c41"/><path d="M-6,-31 q5,-14 14,-10 q-4,3 -5,10 Z" fill="#6d4c41"/>`,
+};
+const DAD = {
+  torso: 50, torsoW: 28, thigh: 34, shin: 34, upper: 33, fore: 33, limbW: 11, headR: 21,
+  shirt: '#90caf9', sleeveB: '#64b5f6', pants: '#455a64', pantsB: '#37474f', shoe: '#3e2723',
+  hairF: `<path d="${CAP_HAIR}" fill="#2b2b2b"/><path d="M3,8 Q12,4 21,8 Q12,12 3,8 Z" fill="#2b2b2b"/>`,
+};
+const UNCLE = {
+  ...DAD, shirt: '#558b2f', sleeveB: '#33691e', pants: '#5d4037', pantsB: '#4e342e',
+  hairF: `<path d="M-20,6 C-22,34 28,36 28,6 C20,12 4,12 -20,6 Z" fill="#6d4c41"/>
+    <path d="M3,9 Q12,5 21,9 Q12,13 3,9 Z" fill="#5d4037"/>
+    <path d="M-31,-12 C-30,-37 28,-39 31,-12 Z" fill="#795548"/><path d="M8,-16 L44,-10 Q40,-4 12,-8 Z" fill="#5d4037"/>`,
+};
+const GLASSES = `<g fill="none" stroke="#546e7a" stroke-width="2"><circle cx="5" cy="-4" r="7.5"/><circle cx="19" cy="-4" r="7.5"/><path d="M-2.5,-4 L-14,-2"/></g>`;
+const BABA = {
+  torso: 42, torsoW: 30, thigh: 28, shin: 28, upper: 30, fore: 30, limbW: 9, headR: 23,
+  shirt: '#7e57c2', sleeveB: '#5e35b1', pants: '#5e35b1', pantsB: '#4527a0', shoe: '#3e2723', noEar: true,
+  skirt: { color: '#5e35b1', len: 26, w: 30, flare: 8 },
+  hairB: '<ellipse cy="-2" rx="36" ry="38" fill="#e53935"/><path d="M-28,18 L-52,42 L-12,30 Z" fill="#c62828"/>',
+  hairF: `<path d="M-33,10 C-40,-42 38,-44 33,8 C28,2 26,-6 22,-14 C10,-24 -6,-22 -16,-12 C-22,-6 -24,2 -24,14 Z" fill="#e53935"/>
+    <g fill="#fff"><circle cx="-18" cy="-26" r="2.4"/><circle cx="2" cy="-30" r="2.4"/><circle cx="20" cy="-24" r="2.4"/><circle cx="-27" cy="-8" r="2.4"/></g>
+    <path d="M-24,14 Q0,40 24,14 Q0,28 -24,14 Z" fill="#e53935"/><circle cx="4" cy="31" r="4.5" fill="#c62828"/>${GLASSES}`,
+};
+
+/* ---------- фоны ---------- */
+const bgKitchen = () => `
+  <rect width="400" height="260" fill="#fff3e0"/>
+  <g stroke="#ffe0b2" stroke-width="2">${[60, 80, 100, 120].map(y => `<path d="M0,${y} L400,${y}"/>`).join('')}
+    ${[40, 80, 120, 160, 200, 240, 280, 320, 360].map(x => `<path d="M${x},60 L${x},140"/>`).join('')}</g>
+  <rect y="228" width="400" height="32" fill="#bcaaa4"/>`;
+const bgRoom = (wall, floor) => `
+  <rect width="400" height="260" fill="${wall}"/>
+  <rect y="226" width="400" height="34" fill="${floor}"/><rect y="222" width="400" height="6" fill="#fff" opacity=".7"/>`;
+const bgOutdoor = () => `
+  <defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#81d4fa"/><stop offset="1" stop-color="#e1f5fe"/></linearGradient></defs>
+  <rect width="400" height="260" fill="url(#sky)"/>
+  <circle cx="350" cy="40" r="18" fill="#ffd54f"/>
+  <g fill="#fff"><ellipse cx="90" cy="46" rx="34" ry="11"/><circle cx="80" cy="38" r="13"/><circle cx="100" cy="36" r="15"/></g>
+  <ellipse cx="90" cy="196" rx="150" ry="50" fill="#aed581"/><ellipse cx="330" cy="200" rx="140" ry="44" fill="#9ccc65"/>
+  <rect y="190" width="400" height="70" fill="#8bc34a"/>
+  <rect y="212" width="400" height="30" fill="#e6cf9c"/>`;
+
+/* ---------- сцены: картинка стоит, пока не ответят; потом оживает ---------- */
+// t0 — момент движения, который показан на неподвижной картинке; dur — сколько длится оживление
+const SCENES = [
+  { key: 'wash', q: 'qMama', cap: ['Мама ', 'моет', ' посуду'], t0: 0, dur: 3.6,
+    svg: () => bgKitchen() + `
+      <rect x="236" y="152" width="164" height="76" fill="#a1887f"/>
+      <path d="M262,160 L262,222 M318,160 L318,222 M372,160 L372,222" stroke="#8d6e63" stroke-width="3"/>
+      <rect x="230" y="144" width="170" height="10" rx="3" fill="#cfd8dc"/>
+      <ellipse cx="306" cy="148" rx="44" ry="6" fill="#78909c"/>
+      <path d="M346,144 L346,106 Q346,98 338,98 L312,98 Q304,98 304,106 L304,110" stroke="#90a4ae" stroke-width="7" fill="none" stroke-linecap="round"/>
+      <path data-p="water" d="M304,114 L304,146" stroke="#81d4fa" stroke-width="5" stroke-linecap="round"/>
+      <g fill="#fff" stroke="#64b5f6" stroke-width="2"><ellipse cx="378" cy="140" rx="16" ry="4"/><ellipse cx="378" cy="134" rx="16" ry="4"/><ellipse cx="378" cy="128" rx="16" ry="4"/></g>
+      <g data-p="bubbles">${[0, 1, 2, 3, 4, 5, 6].map(i => `<circle data-b="${i}" fill="#fff" stroke="#b3e5fc" stroke-width="1.5"/>`).join('')}</g>
+      ${human('m', { ...MOM, over: '<path d="M2,-38 L16,-38 L22,26 L6,28 Z" fill="#fff"/>' })}
+      <g data-p="plate"><ellipse rx="16" ry="5" fill="#fff" stroke="#64b5f6" stroke-width="2.5"/></g>
+      <rect data-p="sponge" x="-7" y="-5" width="14" height="10" rx="3" fill="#ffeb3b" stroke="#fbc02d" stroke-width="1.5"/>`,
+    pose(P, t) {
+      const a = t * 9;
+      const r = pose(P, 'm', MOM, { hip: [222, 170], footB: [214, 228], footF: [230, 228],
+        handB: [282, 140], handF: [298 + 9 * Math.cos(a), 134 + 4 * Math.sin(a)], headRot: 14 });
+      setT(P.plate, `translate(${r.hands.B[0] + 8} ${r.hands.B[1] - 2}) rotate(-10)`);
+      setT(P.sponge, `translate(${r.hands.F[0]} ${r.hands.F[1] - 4})`);
+      P.water.setAttribute('opacity', (.75 + .25 * Math.sin(t * 40)).toFixed(2));
+      for (const b of P.bubbles.children) {
+        const i = +b.dataset.b, q = (t * .55 + i / 7) % 1;
+        b.setAttribute('cx', (292 + (i % 3 - 1) * 16 + Math.sin(t * 3 + i) * 4).toFixed(1));
+        b.setAttribute('cy', (142 - q * 60).toFixed(1));
+        b.setAttribute('r', (3 + q * 4).toFixed(1));
+        b.setAttribute('opacity', (1 - q).toFixed(2));
+      }
+    } },
+
+  { key: 'walk', q: 'qDyadya', cap: ['Дядя ', 'идёт'], t0: 0, dur: 3.4,
+    svg: () => bgOutdoor() + `
+      <g fill="#6d4c41"><rect x="40" y="120" width="12" height="80"/><rect x="330" y="130" width="10" height="70"/></g>
+      <g fill="#43a047"><circle cx="46" cy="110" r="30"/><circle cx="30" cy="126" r="20"/><circle cx="62" cy="126" r="20"/>
+        <circle cx="335" cy="120" r="26"/><circle cx="320" cy="134" r="16"/><circle cx="350" cy="134" r="16"/></g>
+      ${human('u', UNCLE)}`,
+    pose(P, t) {
+      const w = t * 7 + 1.2, a = Math.sin(w), x = 150 + 110 * clamp01(t / 3.2);
+      const bob = -Math.abs(Math.sin(w)) * 3;
+      pose(P, 'u', UNCLE, { hip: [x, 158 + bob],
+        footF: [x + 30 * a, 226 - Math.max(0, -Math.cos(w)) * 8], footB: [x - 30 * a, 226 - Math.max(0, Math.cos(w)) * 8],
+        handF: [x - 22 * a + 4, 162 + bob], handB: [x + 22 * a, 162 + bob] });
+    } },
+
+  { key: 'run', q: 'qPes', cap: ['Пёс ', 'бежит'], t0: 0, dur: 3.2,
+    svg: () => bgOutdoor() + `
+      <g data-p="dust">${[0, 1, 2].map(i => `<circle data-d="${i}" fill="#d7ccc8"/>`).join('')}</g>
+      <g data-p="dog">
+        <path data-p="tail" d="M-44,-56 C-58,-66 -64,-80 -58,-90" stroke="#8d6e63" stroke-width="7" fill="none" stroke-linecap="round"/>
+        ${['lB2', 'lF2'].map(k => `<path data-p="${k}" stroke="#795548" stroke-width="8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`).join('')}
+        <ellipse cx="0" cy="-50" rx="46" ry="20" fill="#a1887f"/>
+        <ellipse cx="14" cy="-42" rx="24" ry="10" fill="#d7ccc8"/>
+        ${['lB1', 'lF1'].map(k => `<path data-p="${k}" stroke="#a1887f" stroke-width="9" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`).join('')}
+        <g data-p="dhead">
+          <path d="M36,-62 L42,-50" stroke="#e53935" stroke-width="5" stroke-linecap="round"/>
+          <circle cx="48" cy="-70" r="18" fill="#a1887f"/>
+          <ellipse cx="64" cy="-63" rx="13" ry="9" fill="#d7ccc8"/>
+          <circle cx="76" cy="-66" r="4.5" fill="#212121"/>
+          <path data-p="tongue" d="M64,-56 Q66,-44 72,-48 Q70,-54 68,-56 Z" fill="#f06292"/>
+          <circle cx="52" cy="-76" r="3.5" fill="#212121"/><circle cx="53" cy="-77" r="1.2" fill="#fff"/>
+          <path data-p="ear" d="M40,-82 C30,-84 26,-70 30,-58 C36,-62 40,-70 42,-78 Z" fill="#6d4c41"/>
+        </g>
+      </g>`,
+    pose(P, t) {
+      const w = t * 14 + 1.3, x = 110 + 170 * clamp01(t / 3);
+      const bob = -Math.abs(Math.sin(w)) * 6;
+      setT(P.dog, `translate(${x.toFixed(1)} ${(226 + bob).toFixed(1)}) rotate(${(Math.sin(w) * 4).toFixed(1)})`);
+      const leg = (el, top, a) => {
+        const k = [top[0] + 20 * Math.sin(a), top[1] + 20 * Math.cos(a)];
+        const b = a * 1.3 + (a < 0 ? .4 : -.2);
+        P[el].setAttribute('d', pts([top, k, [k[0] + 19 * Math.sin(b), k[1] + 19 * Math.cos(b)]]));
+      };
+      leg('lF1', [28, -40], .8 * Math.sin(w)); leg('lF2', [22, -40], .8 * Math.sin(w + .5));
+      leg('lB1', [-30, -42], .8 * Math.sin(w + Math.PI)); leg('lB2', [-36, -42], .8 * Math.sin(w + Math.PI + .5));
+      setT(P.tail, `rotate(${(Math.sin(t * 16) * 18).toFixed(1)} -44 -56)`);
+      setT(P.ear, `rotate(${(Math.sin(w) * 14).toFixed(1)} 40 -80)`);
+      setT(P.tongue, `rotate(${(Math.sin(w * 2) * 10).toFixed(1)} 64 -56)`);
+      for (const d of P.dust.children) {
+        const i = +d.dataset.d, q = (t * 2 + i / 3) % 1;
+        d.setAttribute('cx', (x - 50 - q * 40).toFixed(1)); d.setAttribute('cy', (222 - q * 14).toFixed(1));
+        d.setAttribute('r', (4 + q * 9).toFixed(1)); d.setAttribute('opacity', ((1 - q) * .8).toFixed(2));
+      }
+    } },
+
+  { key: 'eat', q: 'qBoy', cap: ['Мальчик ', 'ест'], t0: .3, dur: 3.6,
+    svg: () => bgKitchen() + `
+      <rect x="116" y="112" width="10" height="114" rx="4" fill="#8d6e63"/>
+      <rect x="116" y="178" width="70" height="10" rx="4" fill="#8d6e63"/>
+      <rect x="176" y="186" width="8" height="40" fill="#8d6e63"/>
+      ${human('b', BOY)}
+      <rect x="206" y="160" width="190" height="10" rx="3" fill="#a1887f"/>
+      <rect x="216" y="170" width="10" height="56" fill="#8d6e63"/><rect x="376" y="170" width="10" height="56" fill="#8d6e63"/>
+      <rect x="206" y="160" width="190" height="20" fill="#ef9a9a" opacity=".85"/>
+      <g data-p="steam" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" opacity=".8">
+        <path d="M224,138 q-6,-8 0,-16 q6,-8 0,-16"/><path d="M240,136 q-6,-8 0,-16 q6,-8 0,-16"/></g>
+      <path d="M210,150 Q232,174 254,150 Z" fill="#ef5350"/>
+      <ellipse cx="232" cy="150" rx="22" ry="5" fill="#ffcc80"/>
+      <rect x="300" y="146" width="34" height="14" rx="5" fill="#d7a86e"/>
+      <g data-p="spoon"><path d="M0,0 L-16,10" stroke="#90a4ae" stroke-width="3.5" stroke-linecap="round"/>
+        <ellipse cx="3" cy="-2" rx="6" ry="4" fill="#b0bec5" transform="rotate(-30)"/></g>`,
+    pose(P, t) {
+      // ложка: из тарелки ко рту и обратно
+      const p = (t % 1.4) / 1.4;
+      const bowl = [232, 146], mouth = [202, 112];
+      const k = p < .35 ? ease(p / .35) : p < .55 ? 1 : p < .9 ? 1 - ease((p - .55) / .35) : 0;
+      const hand = [lerp(bowl[0], mouth[0], k) - 6, lerp(bowl[1], mouth[1], k) + 6];
+      const r = pose(P, 'b', BOY, { hip: [160, 180], footB: [180, 206], footF: [186, 208], handB: [208, 160], handF: hand, headRot: 4 });
+      setT(P.spoon, `translate(${(r.hands.F[0] + 6).toFixed(1)} ${(r.hands.F[1] - 6).toFixed(1)})`);
+      const near = k > .85;
+      show(P['b-mouthO'], near); show(P['b-smile'], !near);
+      setT(P.steam, `translate(0 ${(-((t * 12) % 8)).toFixed(1)})`);
+    } },
+
+  { key: 'sleep', q: 'qBoy', cap: ['Мальчик ', 'спит'], t0: .8, dur: 3.6,
+    svg: () => `
+      <rect width="400" height="260" fill="#283593"/>
+      <rect x="250" y="30" width="110" height="80" rx="6" fill="#1a237e" stroke="#c5cae9" stroke-width="5"/>
+      <path d="M305,30 L305,110 M250,70 L360,70" stroke="#c5cae9" stroke-width="4"/>
+      <path d="M332,44 A16,16 0 1 0 340,72 A12,12 0 1 1 332,44 Z" fill="#fff59d"/>
+      <g fill="#fff"><circle cx="270" cy="46" r="2"/><circle cx="284" cy="92" r="1.6"/><circle cx="345" cy="96" r="2"/></g>
+      <rect y="226" width="400" height="34" fill="#3949ab"/>
+      <rect x="70" y="130" width="16" height="96" rx="5" fill="#8d6e63"/>
+      <rect x="330" y="160" width="14" height="66" rx="5" fill="#8d6e63"/>
+      <rect x="80" y="184" width="256" height="22" rx="6" fill="#fff"/>
+      <rect x="80" y="204" width="256" height="10" fill="#a1887f"/>
+      <ellipse cx="122" cy="174" rx="36" ry="15" fill="#fff" stroke="#e0e0e0" stroke-width="2"/>
+      <g data-p="bhead" transform="translate(126 156) rotate(-75) scale(.75)">
+        <circle r="30" fill="${SKIN}"/>
+        <path d="${CAP_HAIR}" fill="#6d4c41"/>
+        <path d="M1,-4 Q5,0 9,-4 M15,-4 Q19,0 23,-4" stroke="#2b2b2b" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+        <ellipse cx="24" cy="9" rx="4" ry="3" fill="#ff8a80" opacity=".6"/>
+        <circle cx="14" cy="15" r="3" fill="#8d3b2b"/>
+      </g>
+      <path data-p="blanket" d="M150,164 C196,138 286,146 332,166 L332,206 L150,206 Z" fill="#42a5f5"/>
+      <g fill="#fff59d" opacity=".9"><circle cx="200" cy="174" r="4"/><circle cx="250" cy="186" r="4"/><circle cx="296" cy="172" r="4"/><circle cx="226" cy="196" r="3"/></g>
+      <path d="M150,164 C150,180 152,194 150,206" stroke="#1e88e5" stroke-width="4" fill="none"/>
+      <g data-p="zzz" fill="#fff" font-family="ui-rounded, -apple-system, sans-serif" font-weight="900">
+        ${[0, 1, 2].map(i => `<text data-z="${i}" text-anchor="middle">Z</text>`).join('')}</g>`,
+    pose(P, t) {
+      const br = Math.sin(t * 2.4);
+      setT(P.blanket, `translate(0 206) scale(1 ${(1 + .07 * br).toFixed(3)}) translate(0 -206)`);
+      setT(P.bhead, `translate(126 ${(156 - br).toFixed(1)}) rotate(-75) scale(.75)`);
+      for (const z of P.zzz.children) {
+        const i = +z.dataset.z, q = (t * .45 + i / 3) % 1;
+        z.setAttribute('x', (150 + q * 70 + Math.sin(q * 9) * 6).toFixed(1));
+        z.setAttribute('y', (130 - q * 90).toFixed(1));
+        z.setAttribute('font-size', (14 + q * 20).toFixed(1));
+        z.setAttribute('opacity', (q < .15 ? q / .15 : 1 - (q - .15) / .85).toFixed(2));
+      }
+    } },
+
+  { key: 'play', q: 'qBoy', cap: ['Мальчик ', 'играет'], t0: .25, dur: 3.4,
+    svg: () => bgRoom('#e8f5e9', '#d7b98e') + `
+      <g><rect x="60" y="200" width="24" height="24" rx="3" fill="#ef5350"/><rect x="88" y="200" width="24" height="24" rx="3" fill="#ffca28"/>
+        <rect x="74" y="176" width="24" height="24" rx="3" fill="#42a5f5"/>
+        <text x="86" y="194" text-anchor="middle" font-size="16" font-weight="900" fill="#fff" font-family="sans-serif">А</text></g>
+      <path d="M320,224 L340,170 L360,224 Z" fill="#ab47bc"/><circle cx="340" cy="166" r="8" fill="#ffca28"/>
+      <ellipse data-p="ballShadow" cx="240" cy="226" rx="18" ry="4" fill="#000" opacity=".15"/>
+      ${human('b', BOY)}
+      <g data-p="ball"><circle r="17" fill="#e53935"/><path d="M-17,0 A17,17 0 0 0 17,0 Z" fill="#1e88e5"/>
+        <path d="M-6,-16 A17,17 0 0 1 6,-16 L0,0 Z M-6,16 A17,17 0 0 0 6,16 L0,0 Z" fill="#ffeb3b"/>
+        <ellipse cx="-6" cy="-8" rx="5" ry="3" fill="#fff" opacity=".5"/></g>`,
+    pose(P, t) {
+      // мальчик стучит мячом об пол
+      const q = (t % .8) / .8, h = Math.abs(Math.sin(Math.PI * q));
+      const by = 208 - 66 * h;
+      setT(P.ball, `translate(240 ${by.toFixed(1)}) rotate(${(t * 200 % 360).toFixed(0)})`);
+      P.ballShadow.setAttribute('rx', (18 - h * 8).toFixed(1));
+      pose(P, 'b', BOY, { hip: [192, 178], footB: [184, 226], footF: [204, 226],
+        handF: [238, Math.min(by - 16, 150)], handB: [178, 176], headRot: 10 });
+      show(P['b-mouthO'], h > .7); show(P['b-smile'], h <= .7);
+    } },
+
+  { key: 'read', q: 'qBaba', cap: ['Баба ', 'читает'], t0: 0, dur: 3.6,
+    svg: () => bgRoom('#f3e5f5', '#bcaaa4') + `
+      <rect x="40" y="40" width="70" height="52" rx="4" fill="#fff" stroke="#8d6e63" stroke-width="5"/>
+      <path d="M50,84 L70,62 L82,74 L92,64 L102,84 Z" fill="#81c784"/><circle cx="92" cy="54" r="6" fill="#ffd54f"/>
+      <path d="M330,226 L330,90" stroke="#5d4037" stroke-width="5"/><path d="M306,90 L354,90 L342,62 L318,62 Z" fill="#ffca28"/>
+      <path d="M306,90 L354,90 L380,226 L280,226 Z" fill="#fff59d" opacity=".3"/>
+      <rect x="112" y="108" width="34" height="100" rx="14" fill="#c62828"/>
+      <rect x="112" y="176" width="110" height="30" rx="10" fill="#c62828"/>
+      <rect x="120" y="206" width="10" height="20" fill="#5d4037"/><rect x="208" y="206" width="10" height="20" fill="#5d4037"/>
+      ${human('g', BABA)}
+      <rect x="196" y="164" width="34" height="24" rx="10" fill="#e53935"/>
+      <g data-p="book">
+        <path d="M0,0 L-30,-8 L-30,22 L0,30 Z" fill="#fff" stroke="#8d6e63" stroke-width="2"/>
+        <path d="M0,0 L30,-8 L30,22 L0,30 Z" fill="#fff" stroke="#8d6e63" stroke-width="2"/>
+        <path d="M-24,0 L-6,4 M-24,6 L-6,10 M-24,12 L-6,16 M6,4 L24,0 M6,10 L24,6 M6,16 L24,12" stroke="#b0bec5" stroke-width="2"/>
+        <path data-p="page" fill="#fafafa" stroke="#8d6e63" stroke-width="1.5"/>
+      </g>`,
+    pose(P, t) {
+      const r = pose(P, 'g', BABA, { hip: [160, 184], footB: [204, 224], footF: [210, 224],
+        handB: [214, 160], handF: [246, 160], headRot: 18 + Math.sin(t * 2) * 3 });
+      setT(P.book, `translate(230 152) rotate(-6)`);
+      // страница перелистывается: край идёт справа налево
+      const q = clamp01(((t % 1.8) - .8) / .7);
+      const c = Math.cos(Math.PI * q), x = 30 * c;
+      P.page.setAttribute('d', q <= 0 ? '' : `M0,0 L${x.toFixed(1)},${(-8 - 6 * Math.sin(Math.PI * q)).toFixed(1)} L${x.toFixed(1)},${(22 - 6 * Math.sin(Math.PI * q)).toFixed(1)} L0,30 Z`);
+      setT(P['g-eyes'], `translate(${(Math.sin(t * 3) * 1.5).toFixed(1)} 2)`);
+    } },
+
+  { key: 'ride', q: 'qPapa', cap: ['Папа ', 'едет', ' на велосипеде'], t0: 0, dur: 3.4,
+    svg: () => bgOutdoor() + `
+      <g data-p="bike">
+        <path data-p="crankB" stroke="#607d8b" stroke-width="4" fill="none" stroke-linecap="round"/>
+        ${[-62, 64].map(cx => `<g data-p="wheel${cx}"><circle cx="${cx}" cy="-30" r="27" fill="none" stroke="#37474f" stroke-width="6"/>
+          <path d="M${cx - 25},-30 L${cx + 25},-30 M${cx},-55 L${cx},-5 M${cx - 18},-48 L${cx + 18},-12 M${cx - 18},-12 L${cx + 18},-48" stroke="#b0bec5" stroke-width="1.8"/>
+          <circle cx="${cx}" cy="-30" r="4" fill="#b0bec5"/></g>`).join('')}
+        <g stroke="#e53935" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M-62,-30 L-6,-32 L-22,-92 Z"/><path d="M-22,-86 L42,-88 L-6,-32"/><path d="M42,-90 L64,-30"/><path d="M40,-90 L38,-108 L52,-110"/></g>
+        <ellipse cx="-24" cy="-97" rx="17" ry="5.5" fill="#37474f"/>
+        <circle cx="-6" cy="-32" r="9" fill="#90a4ae"/>
+        ${human('d', DAD)}
+        <path data-p="crankF" stroke="#90a4ae" stroke-width="4" fill="none" stroke-linecap="round"/>
+      </g>`,
+    pose(P, t) {
+      const x = 150 + 120 * clamp01(t / 3.2), a = 1.2 + (x - 150) / 30 * .62;
+      setT(P.bike, `translate(${x.toFixed(1)} 228) scale(.9)`);
+      for (const cx of [-62, 64]) setT(P['wheel' + cx], `rotate(${((x - 150) / 27 * 57.3).toFixed(1)} ${cx} -30)`);
+      const ped = off => [-6 + 15 * Math.cos(a + off), -32 + 15 * Math.sin(a + off)];
+      const pf = ped(0), pb = ped(Math.PI);
+      P.crankF.setAttribute('d', pts([[-6, -32], pf])); P.crankB.setAttribute('d', pts([[-6, -32], pb]));
+      pose(P, 'd', { ...DAD, thigh: 44, shin: 44 }, { hip: [-24, -102], lean: 22, footF: pf, footB: pb,
+        handF: [50, -110], handB: [46, -110] });
+    } },
+
+  { key: 'cook', q: 'qMama', cap: ['Мама ', 'готовит'], t0: 0, dur: 3.6,
+    svg: () => bgKitchen() + `
+      <rect x="236" y="150" width="124" height="78" rx="4" fill="#eceff1" stroke="#b0bec5" stroke-width="3"/>
+      <rect x="252" y="176" width="92" height="40" rx="5" fill="#37474f"/><rect x="252" y="176" width="92" height="8" fill="#546e7a"/>
+      <rect x="232" y="142" width="132" height="10" rx="3" fill="#263238"/>
+      <g data-p="flame" fill="#42a5f5"><path d="M276,142 q4,-10 8,0 Z"/><path d="M290,142 q4,-12 8,0 Z"/><path d="M304,142 q4,-10 8,0 Z"/></g>
+      <g data-p="steam" stroke="#fff" stroke-width="3.5" fill="none" stroke-linecap="round" opacity=".85">
+        <path d="M280,96 q-6,-9 0,-18 q6,-9 0,-18"/><path d="M300,92 q-6,-9 0,-18 q6,-9 0,-18"/><path d="M320,96 q-6,-9 0,-18 q6,-9 0,-18"/></g>
+      <ellipse cx="300" cy="108" rx="32" ry="6" fill="#ffb74d"/>
+      <g data-p="soup">${[0, 1, 2].map(i => `<circle data-s="${i}" fill="#ffe0b2"/>`).join('')}</g>
+      <g data-p="ladle"><path d="M0,0 L6,40" stroke="#8d6e63" stroke-width="5" stroke-linecap="round"/></g>
+      <path d="M268,108 L268,138 Q268,142 272,142 L328,142 Q332,142 332,138 L332,108 Z" fill="#90a4ae"/>
+      <rect x="258" y="112" width="12" height="6" rx="3" fill="#607d8b"/><rect x="330" y="112" width="12" height="6" rx="3" fill="#607d8b"/>
+      ${human('m', { ...MOM, hairF: MOM_HAIR.hairF + '<path d="M-24,-22 C-34,-58 -6,-66 6,-50 C18,-66 42,-50 26,-22 Z" fill="#fff" stroke="#e0e0e0" stroke-width="2"/><rect x="-22" y="-26" width="46" height="9" rx="3" fill="#fff" stroke="#e0e0e0" stroke-width="2"/>' })}`,
+    pose(P, t) {
+      const a = t * 5;
+      const r = pose(P, 'm', MOM, { hip: [222, 170], footB: [214, 228], footF: [230, 228],
+        handF: [290 + 10 * Math.cos(a), 84 + 3 * Math.sin(a)], handB: [252, 132], headRot: 8 });
+      setT(P.ladle, `translate(${r.hands.F[0].toFixed(1)} ${r.hands.F[1].toFixed(1)})`);
+      for (const f of P.flame.children) f.setAttribute('opacity', (.7 + .3 * Math.sin(t * 20 + f.getBBox().x)).toFixed(2));
+      setT(P.steam, `translate(0 ${(-((t * 12) % 9)).toFixed(1)})`);
+      for (const s of P.soup.children) {
+        const i = +s.dataset.s, q = (t * 1.3 + i / 3) % 1;
+        s.setAttribute('cx', (284 + i * 14).toFixed(1)); s.setAttribute('cy', '108');
+        s.setAttribute('r', (q * 4).toFixed(1)); s.setAttribute('opacity', (1 - q).toFixed(2));
+      }
+    } },
+
+  { key: 'sing', q: 'qBoy', cap: ['Мальчик ', 'поёт'], t0: .3, dur: 3.6,
+    svg: () => `
+      <rect width="400" height="260" fill="#4a148c"/>
+      <path d="M0,0 L70,0 Q50,120 70,226 L0,226 Z M400,0 L330,0 Q350,120 330,226 L400,226 Z" fill="#c62828"/>
+      <path d="M0,0 L400,0 L400,24 Q200,40 0,24 Z" fill="#b71c1c"/>
+      <ellipse cx="200" cy="226" rx="110" ry="16" fill="#fff59d" opacity=".35"/>
+      <path d="M140,0 L260,0 L300,226 L100,226 Z" fill="#fff59d" opacity=".12"/>
+      <rect y="226" width="400" height="34" fill="#6d4c41"/>
+      ${human('b', BOY)}
+      <g data-p="mic"><path d="M0,0 L-10,22" stroke="#37474f" stroke-width="6" stroke-linecap="round"/><circle cx="2" cy="-5" r="7" fill="#90a4ae"/></g>
+      <g data-p="notes" fill="#ffeb3b">${[0, 1, 2].map(i => `<g data-n="${i}"><ellipse cx="0" cy="0" rx="6" ry="4.5" transform="rotate(-20)"/>
+        <path d="M5,-2 L5,-22 L14,-18" stroke="#ffeb3b" stroke-width="2.5" fill="none"/></g>`).join('')}</g>`,
+    pose(P, t) {
+      const sway = Math.sin(t * 3) * 5;
+      const r = pose(P, 'b', BOY, { hip: [190 + sway * .3, 178], lean: sway * .6, footB: [182, 226], footF: [200, 226],
+        handF: [218, 116], handB: [158, 120 + Math.sin(t * 3) * 10], headRot: -6 });
+      setT(P.mic, `translate(${(r.hands.F[0] + 4).toFixed(1)} ${(r.hands.F[1] - 6).toFixed(1)})`);
+      show(P['b-smile'], false); show(P['b-mouthO'], true);
+      P['b-mouthO'].setAttribute('ry', (4 + 2.5 * Math.abs(Math.sin(t * 7))).toFixed(1));
+      for (const n of P.notes.children) {
+        const i = +n.dataset.n, q = (t * .5 + i / 3) % 1;
+        setT(n, `translate(${(226 + q * 90).toFixed(1)} ${(100 - q * 80 + Math.sin(q * 10) * 6).toFixed(1)}) scale(${(.8 + q * .6).toFixed(2)})`);
+        n.setAttribute('opacity', (q < .1 ? q / .1 : 1 - (q - .1) / .9).toFixed(2));
+      }
+    } },
+
+  { key: 'cry', q: 'qBoy', cap: ['Мальчик ', 'плачет'], t0: .5, dur: 3.6,
+    svg: () => bgRoom('#e3f2fd', '#d7b98e') + `
+      <g data-p="kid">
+        <rect x="-20" y="-58" width="16" height="58" rx="7" fill="#3f51b5"/><rect x="4" y="-58" width="16" height="58" rx="7" fill="#3f51b5"/>
+        <ellipse cx="-12" cy="0" rx="12" ry="6" fill="#e53935"/><ellipse cx="12" cy="0" rx="12" ry="6" fill="#e53935"/>
+        <rect x="-28" y="-112" width="56" height="60" rx="20" fill="#1e88e5"/>
+        <g data-p="armL"><path d="M-24,-104 L-32,-64" stroke="#1e88e5" stroke-width="11" stroke-linecap="round"/><circle cx="-32" cy="-62" r="6" fill="${SKIN}"/></g>
+        <g data-p="armR"><path d="M24,-104 L32,-64" stroke="#1e88e5" stroke-width="11" stroke-linecap="round"/><circle cx="32" cy="-62" r="6" fill="${SKIN}"/></g>
+        <g data-p="khead" transform="translate(0 -140)">
+          <circle cx="-30" cy="2" r="6" fill="${SKIN}"/><circle cx="30" cy="2" r="6" fill="${SKIN}"/>
+          <circle r="30" fill="${SKIN}"/>
+          <path d="M-31,4 C-35,-38 35,-38 31,4 C28,-10 18,-19 0,-19 C-18,-19 -28,-10 -31,4 Z" fill="#6d4c41"/>
+          <path d="M-15,-11 L-5,-14 M15,-11 L5,-14" stroke="#5d4037" stroke-width="2.6" stroke-linecap="round"/>
+          <path d="M-14,-3 Q-9,1 -4,-3 M4,-3 Q9,1 14,-3" stroke="#2b2b2b" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+          <ellipse cx="-18" cy="8" rx="5" ry="3" fill="#ff8a80" opacity=".7"/><ellipse cx="18" cy="8" rx="5" ry="3" fill="#ff8a80" opacity=".7"/>
+          <path data-p="cmouth" d="M-9,18 Q0,8 9,18 Q0,15 -9,18 Z" fill="#8d3b2b"/>
+          <g data-p="tears" fill="#4fc3f7">${[0, 1, 2, 3].map(i => `<path data-t="${i}" d="M0,-4 C3,0 4,3 0,6 C-4,3 -3,0 0,-4 Z"/>`).join('')}</g>
+        </g>
+      </g>
+      <ellipse data-p="puddle" cx="200" cy="230" rx="30" ry="5" fill="#4fc3f7" opacity=".6"/>`,
+    pose(P, t) {
+      const sob = Math.sin(t * 9);
+      setT(P.kid, `translate(${(200 + sob * 1.2).toFixed(1)} ${(226 - Math.abs(sob) * 1.5).toFixed(1)})`);
+      setT(P.khead, `translate(0 ${(-140 + Math.abs(sob) * 1.5).toFixed(1)}) rotate(${(sob * 2).toFixed(1)})`);
+      setT(P.armL, `rotate(${(8 + sob * 4).toFixed(1)} -24 -104)`); setT(P.armR, `rotate(${(-8 - sob * 4).toFixed(1)} 24 -104)`);
+      const open = .5 + .5 * Math.abs(Math.sin(t * 4));
+      P.cmouth.setAttribute('d', `M-9,18 Q0,${(14 - 10 * open).toFixed(1)} 9,18 Q0,${(14 + 6 * open).toFixed(1)} -9,18 Z`);
+      // слёзы текут по щекам и капают
+      for (const d of P.tears.children) {
+        const i = +d.dataset.t, q = (t * .9 + i / 4) % 1, side = i % 2 ? 1 : -1;
+        setT(d, `translate(${(side * (12 + q * 8)).toFixed(1)} ${(2 + q * 42).toFixed(1)}) scale(${(1 + q * .4).toFixed(2)})`);
+        d.setAttribute('opacity', (q < .85 ? 1 : (1 - q) / .15).toFixed(2));
+      }
+      P.puddle.setAttribute('rx', (30 + Math.sin(t * 2) * 2).toFixed(1));
+    } },
+
+  { key: 'tidy', q: 'qBoy', cap: ['Мальчик ', 'убирает', ' игрушки в ящик'], t0: 1.2, dur: 3.2,
+    svg: () => bgRoom('#fff8e1', '#d7b98e') + `
+      <path d="M282,150 L282,118 L370,108 L370,150 Z" fill="#a1887f" stroke="#8d6e63" stroke-width="3"/>
+      <rect x="282" y="150" width="88" height="10" fill="#5d4037"/>
+      <g><circle cx="300" cy="150" r="10" fill="#ab47bc"/><rect x="330" y="140" width="16" height="14" rx="3" fill="#ffca28"/>
+        <circle cx="352" cy="146" r="8" fill="#8d6e63"/><circle cx="346" cy="139" r="4" fill="#8d6e63"/><circle cx="358" cy="139" r="4" fill="#8d6e63"/></g>
+      <g data-p="toy1"><rect x="-11" y="-11" width="22" height="22" rx="3" fill="#ef5350"/>
+        <text y="7" text-anchor="middle" font-size="16" font-weight="900" fill="#fff" font-family="sans-serif">Б</text></g>
+      <g data-p="toy2"><circle r="11" fill="#1e88e5"/><path d="M-11,0 L11,0 M0,-11 L0,11" stroke="#fff" stroke-width="2.5"/></g>
+      <rect x="282" y="158" width="88" height="68" rx="6" fill="#ffb74d"/>
+      <path d="M282,180 L370,180 M282,204 L370,204" stroke="#f57c00" stroke-width="3"/>
+      <rect x="282" y="156" width="88" height="8" rx="3" fill="#f57c00"/>
+      <g><rect x="40" y="208" width="18" height="18" rx="3" fill="#66bb6a"/><path d="M80,226 L90,206 L100,226 Z" fill="#ffca28"/></g>
+      ${human('b', BOY)}`,
+    pose(P, t) {
+      // поднимает игрушку с пола, несёт к ящику и отпускает; потом вторую
+      const box = [322, 132], toys = [[240, 214], [232, 215]];
+      const legs = { footB: [180, 226], footF: [196, 226] };
+      const steps = [
+        [0, .6, 0, 'reach'], [.6, 1.3, 0, 'lift'], [1.3, 1.5, 0, 'drop'],
+        [1.5, 2.1, 1, 'reach'], [2.1, 2.8, 1, 'lift'], [2.8, 3.0, 1, 'drop'], [3.0, 9, 1, 'rest'],
+      ];
+      const tt = t % 4.5;
+      const [s0, s1, k, what] = steps.find(s => tt < s[1]);
+      const p = ease(clamp01((tt - s0) / (s1 - s0)));
+      let hand, lean;
+      const down = [toys[k][0], toys[k][1] - 8], up = [box[0], box[1] - 6];
+      if (what === 'reach') { hand = [lerp(up[0], down[0], p), lerp(up[1], down[1], p)]; lean = lerp(0, 42, p); }
+      else if (what === 'lift') { hand = [lerp(down[0], up[0], p), lerp(down[1], up[1], p)]; lean = lerp(42, 0, p); }
+      else { hand = up; lean = 0; }
+      const r = pose(P, 'b', BOY, { hip: [190, 178], lean, ...legs, handF: hand, handB: [hand[0] - 6, hand[1] + 4], headRot: 10 });
+      for (const [i, el] of [[0, P.toy1], [1, P.toy2]]) {
+        let pos;
+        if (i > k || (i === k && what === 'reach')) pos = toys[i];
+        else if (i === k && what === 'lift') pos = [r.hands.F[0], r.hands.F[1] + 8];
+        else if (i === k && what === 'drop') pos = [box[0], box[1] + 2 + p * 30];
+        else pos = [box[0], box[1] + 40];
+        setT(el, `translate(${pos[0].toFixed(1)} ${pos[1].toFixed(1)})`);
+        show(el, !(i < k || (i === k && what === 'rest')));
+      }
+    } },
+];
+
+/* ---------- раскладка ---------- */
+const svg = $('#scene'), card = $('#card'), caption = $('#caption'), dotsEl = $('#dots');
+const controls = $('#controls');
+let W = 0, H = 0, scale = 1, cardX = 0, cardY = 0;
+
+const probe = document.createElement('div');
+probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding-left:env(safe-area-inset-left);padding-bottom:env(safe-area-inset-bottom)';
+document.body.appendChild(probe);
+
+function layout() {
+  W = window.innerWidth; H = window.innerHeight;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const cs = getComputedStyle(probe), safeL = parseFloat(cs.paddingLeft) || 0, safeB = parseFloat(cs.paddingBottom) || 0;
+  const r = controls.classList.contains('hidden') ? null : controls.getBoundingClientRect();
+  const top = 36, capH = Math.max(34, Math.min(H * .1, 50));
+  let left, right, bottom;
+  if (W > H) {   // горизонтально: микрофон справа, картинка занимает всю высоту
+    left = safeL + 10; right = (r ? r.left : W - 110) - 12; bottom = H - safeB - 4;
+  } else {
+    left = 12; right = W - 12; bottom = (r ? r.top : H - 100) - 6;
+  }
+  scale = Math.min((right - left) / 400, (bottom - top - capH) / 260);
+  cardX = left + (right - left - 400 * scale) / 2;
+  cardY = top;
+  caption.style.top = (cardY + 260 * scale + 2) + 'px';
+  caption.style.left = (cardX - 40) + 'px';
+  caption.style.width = (400 * scale + 80) + 'px';
+}
+window.addEventListener('resize', layout);
+window.addEventListener('orientationchange', () => setTimeout(layout, 200));
+
+/* ---------- звук ---------- */
+// микрофона нет, поэтому голос слышен и в беззвучном режиме
+try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+let ac = null;
+try {
+  const C = window.AudioContext || window.webkitAudioContext;
+  if (C) ac = new C();
+} catch (e) {}
+
+function unlockAudio() {
+  try {
+    if (ac && ac.state !== 'running') ac.resume();
+  } catch (e) {}
+}
+
+function tone(freq, at, dur, vol) {
+  if (!ac) return;
+  const t0 = ac.currentTime + at;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = 'triangle'; o.frequency.setValueAtTime(freq, t0);
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol, t0 + 0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g).connect(ac.destination);
+  o.start(t0); o.stop(t0 + dur + 0.05);
+}
+const sfxMagic = () => [659, 784, 988, 1319].forEach((f, i) => tone(f, i * .07, .25, .07));
+
+/* --- озвучка: готовые MP3 внутри файла (голос Svetlana) --- */
+const voices = {};
+const voiceData = JSON.parse($('#voiceData').textContent);
+let voiceSrc = null, wantedPhrase = null, wantedEnd = null;
+
+// в начале MP3 есть тишина; пропускаем её, чтобы голос звучал сразу
+function firstSound(buf) {
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < ch.length; i++) {
+    if (Math.abs(ch[i]) > 0.01) return Math.max(0, i / buf.sampleRate - 0.01);
+  }
+  return 0;
+}
+
+function stopVoice() {
+  wantedPhrase = null; wantedEnd = null;
+  if (!voiceSrc) return;
+  const src = voiceSrc;
+  voiceSrc = null;
+  try { src.stop(); } catch (e) {}
+}
+
+// onEnd вызывается, только если фразу договорили до конца
+function speak(text, onEnd) {
+  stopVoice();
+  const v = voices[text];
+  if (!v) {
+    // нет такой записи или нет звука — не ждём конца фразы, сразу идём дальше
+    if (!ac || !(text in voiceData)) { if (onEnd) setTimeout(onEnd, 0); return; }
+    wantedPhrase = text; wantedEnd = onEnd || null;   // ещё декодируется: сыграем, как только будет готово
+    return;
+  }
+  const src = ac.createBufferSource();
+  src.buffer = v.buf;
+  src.connect(ac.destination);
+  if (onEnd) src.onended = () => { if (voiceSrc === src) { voiceSrc = null; onEnd(); } };
+  voiceSrc = src;
+  src.start(0, v.offset);
+}
+
+if (ac) {
+  Object.keys(voiceData).forEach(text => {
+    const bin = atob(voiceData[text]);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    ac.decodeAudioData(bytes.buffer, buf => {
+      voices[text] = { buf, offset: firstSound(buf) };
+      if (wantedPhrase === text) speak(text, wantedEnd);
+    }, () => {});
+  });
+}
+
+/* ---------- ход игры ---------- */
+// start | in | ask | alive | out
+let phase = 'start', T = 0, tP = 0, idx = 0, aliveT = 0;
+let cur = null, P = {};
+
+function buildScene() {
+  cur = SCENES[idx];
+  card.innerHTML = `<g clip-path="url(#cardClip)">${cur.svg()}</g>
+    <rect width="400" height="260" rx="22" fill="none" stroke="#fff" stroke-width="8"/>`;
+  P = {};
+  for (const el of card.querySelectorAll('[data-p]')) P[el.getAttribute('data-p')] = el;
+  cur.pose(P, cur.t0);   // неподвижная картинка
+  caption.classList.add('hidden');
+  dotsEl.innerHTML = SCENES.map((s, i) => `<i class="${i < idx ? 'done' : i === idx ? 'now' : ''}"></i>`).join('');
+  phase = 'in'; tP = 0;
+  controls.classList.add('off');
+}
+
+// «Дальше»: на вопросе — картинка оживает; во время оживления — сразу следующая картинка
+function next() {
+  unlockAudio();
+  if (phase === 'ask') {
+    phase = 'alive'; tP = 0; aliveT = cur.t0;
+    speak(SAY[cur.key]);
+    sfxMagic();
+    caption.innerHTML = `${cur.cap[0]}<b>${cur.cap[1]}</b>${cur.cap[2] || ''}`;
+    caption.classList.remove('hidden');
+    caption.style.animation = 'none'; void caption.offsetWidth; caption.style.animation = '';
+  } else if (phase === 'alive') {
+    stopVoice();
+    phase = 'out'; tP = 0;
+  }
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  T += dt;
+  if (cur) step(dt);
+  requestAnimationFrame(frame);
+}
+
+function step(dt) {
+  tP += dt;
+  let op = 1, sc = 1;
+  if (phase === 'in') {
+    const p = clamp01(tP / .45);
+    op = p; sc = .92 + .08 * ease(p);
+    if (p >= 1) {
+      phase = 'ask'; tP = 0;
+      controls.classList.remove('off');
+      speak(SAY[cur.q]);
+    }
+  } else if (phase === 'alive') {
+    aliveT += dt;
+    cur.pose(P, aliveT);
+    if (tP > cur.dur) { phase = 'out'; tP = 0; }
+  } else if (phase === 'out') {
+    const p = clamp01(tP / .4);
+    op = 1 - p; sc = 1 - .06 * p;
+    if (p >= 1) { idx = (idx + 1) % SCENES.length; buildScene(); op = 0; }
+  }
+  const s = scale * sc;
+  card.setAttribute('transform', `translate(${(cardX + 200 * (scale - s)).toFixed(1)} ${(cardY + 130 * (scale - s)).toFixed(1)}) scale(${s.toFixed(4)})`);
+  card.setAttribute('opacity', op.toFixed(2));
+}
+
+/* ---------- старт ---------- */
+// На iOS звук разрешается только из touchend/click
+function onTap() {
+  unlockAudio();
+  if (phase !== 'start') return;
+  $('#start').classList.add('hidden');
+  controls.classList.remove('hidden');
+  dotsEl.classList.remove('hidden');
+  layout();
+  buildScene();
+}
+document.addEventListener('touchend', e => {
+  e.preventDefault();
+  if (e.target.closest && e.target.closest('#next')) next(); else onTap();
+}, { passive: false });
+document.addEventListener('click', e => { if (e.target.closest && e.target.closest('#next')) next(); else onTap(); });
+// на компьютере: пробел или стрелка вправо — «Дальше»
+document.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'ArrowRight') next(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopVoice(); });
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+document.addEventListener('gesturestart', e => e.preventDefault());
+document.addEventListener('dblclick', e => e.preventDefault());
+
+// иконка для «На экран Домой»
+try {
+  const c = document.createElement('canvas'); c.width = c.height = 180;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff3e0'; g.fillRect(0, 0, 180, 180);
+  g.fillStyle = '#e65100'; g.font = '900 54px -apple-system, sans-serif'; g.textAlign = 'center';
+  g.fillText('бег', 90, 80); g.fillStyle = '#1e88e5'; g.fillText('ест', 90, 140);
+  const link = document.createElement('link');
+  link.rel = 'apple-touch-icon'; link.href = c.toDataURL('image/png');
+  document.head.appendChild(link);
+} catch (e) {}
+
+// для автотестов
+window.__game = { state: () => ({ phase, idx, key: cur && cur.key }), SCENES, show: i => { idx = i; buildScene(); } };
+
+layout();
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
