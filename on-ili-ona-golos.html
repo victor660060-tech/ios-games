@@ -39,6 +39,7 @@
   }
   #mic svg { width: 60%; height: 60%; }
   #mic.listening { background: #ffebee; animation: listen 1.1s ease-out infinite; }
+  #mic.hears { background: #c8f7cf; border-color: #43a047; }
   #mic.need { animation: nudge 1s ease-in-out infinite; }
   #controls.off #mic { filter: saturate(.55) brightness(1.1); transform: scale(.94); }
   @keyframes listen { 0% { box-shadow: 0 0 0 0 rgba(229,57,53,.55); } 100% { box-shadow: 0 0 0 18px rgba(229,57,53,0); } }
@@ -638,6 +639,7 @@ const mic = $('#mic'), heard = $('#heard');
 const HE_WORDS = ['он', 'вон', 'онн'];
 const SHE_WORDS = ['она', 'ана', 'анна', 'онна', 'вона'];
 let rec = null, listenWanted = false, needTap = false, heardUntil = 0;
+let heardAt = -9, guess = null, guessDue = 0, guessTimer = 0;   // когда услышали речь; предварительный ответ, его срок и таймер
 
 // true — «он», false — «она», null — не разобрали (тогда не ругаем, а слушаем дальше)
 function decide(text) {
@@ -652,6 +654,37 @@ function showHeard(text) {
   heardUntil = T + 3;
 }
 
+// ребёнок заговорил: герой кивает, микрофон зеленеет — видно, что его слышат
+function noticeSpeech() {
+  if (T - heardAt > 1.5) heardAt = T;
+  mic.classList.add('hears');
+}
+
+function clearGuess() {
+  clearTimeout(guessTimer);
+  guess = null;
+}
+
+function commit(d) {
+  stopListening();
+  answer(d);
+}
+
+// Через сколько миллисекунд засчитать услышанное. «Она» ни с чем не спутать, а «он» — начало слова «она».
+// С неверным ответом не спешим: предварительный текст ещё может исправиться.
+const guessDelay = d => d !== cur.he ? 1000 : d ? 500 : 0;
+
+// Не ждём, пока Safari закончит фразу (это лишняя секунда-две), а отвечаем по предварительному тексту
+function consider(d, text) {
+  if (d === null) { clearGuess(); return; }
+  const wait = guessDelay(d, text), due = performance.now() + wait;
+  if (d === guess && due >= guessDue) return;   // этот ответ уже ждёт своей очереди
+  clearGuess();
+  if (!wait) { commit(d); return; }
+  guess = d; guessDue = due;
+  guessTimer = setTimeout(() => commit(d), wait);
+}
+
 function startListening() {
   if (!Recognition || phase !== 'ask' || pose === 'kiss' || pose === 'thumb') return;
   listenWanted = true;
@@ -661,16 +694,16 @@ function startListening() {
   r.interimResults = true;
   r.maxAlternatives = 5;
   r.continuous = false;
+  const startedAt = performance.now();
+  r.onspeechstart = () => { if (rec === r) mic.classList.add('hears'); };
   r.onresult = e => {
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const res = e.results[i];
-      showHeard('🎤 ' + res[0].transcript);
-      if (!res.isFinal) continue;   // «он» — начало слова «она», поэтому ждём конца фразы
-      for (let j = 0; j < res.length; j++) {
-        const d = decide(res[j].transcript);
-        if (d !== null) { stopListening(); answer(d); return; }
-      }
-    }
+    if (rec !== r) return;   // хвост уже остановленного сеанса
+    const res = e.results[e.results.length - 1], text = res[0].transcript;
+    showHeard('🎤 ' + text);
+    if (text.trim()) noticeSpeech();
+    if (!res.isFinal) { consider(decide(text), text); return; }
+    const found = Array.from(res, a => decide(a.transcript)).filter(d => d !== null);
+    if (found.length) commit(found[0]); else clearGuess();
   };
   r.onerror = e => {
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
@@ -682,9 +715,10 @@ function startListening() {
   r.onend = () => {
     if (rec !== r) return;
     rec = null;
-    mic.classList.remove('listening');
+    mic.classList.remove('listening', 'hears');
+    if (guess !== null) { commit(guess); return; }   // сеанс кончился, а слово уже услышали — не теряем его
     // Safari сам останавливается после паузы — слушаем снова, пока нет ответа
-    if (listenWanted) setTimeout(() => { if (listenWanted && !rec) startListening(); }, 300);
+    if (listenWanted) setTimeout(() => { if (listenWanted && !rec) startListening(); }, performance.now() - startedAt < 1000 ? 400 : 60);
   };
   try {
     r.start();
@@ -698,10 +732,11 @@ function startListening() {
 
 function stopListening() {
   listenWanted = false;
+  clearGuess();
   if (!rec) return;
   const r = rec;
   rec = null;
-  mic.classList.remove('listening');
+  mic.classList.remove('listening', 'hears');
   try { r.abort(); } catch (e) {}
 }
 
@@ -855,8 +890,9 @@ function drawFront(f, pose, tG, dt) {
   }
   f.torso.setAttribute('y', (f.torsoY + f.drop).toFixed(1));
   f.torso.setAttribute('height', (f.torsoH - f.drop).toFixed(1));
+  const nodP = (T - heardAt) / .5, nod = nodP < 1 ? Math.sin(nodP * Math.PI) * 6 : 0;   // кивок «я тебя слышу»
   f.head.setAttribute('transform',
-    `translate(0 ${(f.drop + f.headDrop).toFixed(1)}) rotate(${f.tilt.toFixed(1)} ${f.neck[0]} ${f.neck[1]})`);
+    `translate(0 ${(f.drop + f.headDrop + nod).toFixed(1)}) rotate(${f.tilt.toFixed(1)} ${f.neck[0]} ${f.neck[1]})`);
   if (p.face !== f.face) {
     f.faces[f.face].setAttribute('display', 'none');
     f.faces[p.face].setAttribute('display', 'inline');
@@ -1076,7 +1112,7 @@ function step(dt) {
     if ((pose === 'kiss' || pose === 'thumb') && tG > 2.6) {
       phase = 'turnBack'; tPhase = 0;
     }
-    if (pose === 'idle' && T > askAgainAt) {   // ребёнок отвлёкся — спросим ещё раз
+    if (pose === 'idle' && T > askAgainAt && guess === null && T - heardAt > 4) {   // ребёнок отвлёкся (и сейчас не говорит) — спросим ещё раз
       stopListening();
       speak(SAY.ask, listenAfterVoice);
       askAgainAt = T + 12;
